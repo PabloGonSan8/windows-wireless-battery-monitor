@@ -205,7 +205,7 @@ no UI framework, no async runtime, one source file.
 
 | Location | Value | Meaning |
 | --- | --- | --- |
-| `HKCU\Software\WirelessBatteryMonitor` | `Right` | Horizontal position of the overlay (px) |
+| `HKCU\Software\WirelessBatteryMonitor` | `Gap` | Distance (px) from the overlay to the notification area; the overlay follows the tray as icons appear |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `WirelessBatteryMonitor` | Present when *Start with Windows* is on |
 
 ### Known limitations

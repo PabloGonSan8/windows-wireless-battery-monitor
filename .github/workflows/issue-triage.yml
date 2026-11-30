@@ -1,0 +1,34 @@
+name: issue-triage
+
+# Every issue needs an assignee and a label before work starts.
+# GitHub can't block saving an issue without them, so this flags it with `needs-triage` until fixed.
+on:
+  issues:
+    types: [opened, reopened, edited, assigned, unassigned, labeled, unlabeled]
+
+permissions:
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const labels = issue.labels.map(l => l.name).filter(n => n !== 'needs-triage');
+            const missing = [];
+            if (!issue.assignees.length) missing.push('assignee');
+            if (!labels.length) missing.push('label');
+            const flagged = issue.labels.some(l => l.name === 'needs-triage');
+            const params = { ...context.repo, issue_number: issue.number };
+            if (missing.length && !flagged) {
+              await github.rest.issues.addLabels({ ...params, labels: ['needs-triage'] });
+            } else if (!missing.length && flagged) {
+              await github.rest.issues.removeLabel({ ...params, name: 'needs-triage' });
+            }
+            if (missing.length && context.payload.action === 'opened') {
+              await github.rest.issues.createComment({ ...params, body:
+                `Before starting work on this issue, set: **${missing.join(', ')}**, plus **Priority**, **Effort** and **Start date** under *Fields*.` });
+            }
