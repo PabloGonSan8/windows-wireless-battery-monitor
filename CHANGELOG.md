@@ -3,6 +3,21 @@
 All notable changes are documented here. Format based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org).
 
+## [1.1.2]
+
+### Fixed
+- The overlay stayed in place when the notification area grew (e.g. a Windows Update icon
+  appeared) and ended up covered by the tray icons. It is now anchored to the tray's left edge
+  and follows it within a second as icons appear or disappear ([#7]).
+- `app.manifest` still reported version 1.1.0.
+
+### Changed
+- The saved position is now the distance to the notification area (`Gap` in the registry)
+  instead of an absolute X (`Right`). An existing `Right` value is converted automatically.
+- Bug report form: new *What should have happened?* field, `--list` instructions for
+  PowerShell and Git Bash, clearer *Taskbar and display setup* field.
+- New `issue-triage` workflow: issues without an assignee or a label get `needs-triage`.
+
 ## [1.1.1]
 
 ### Fixed
@@ -36,6 +51,8 @@ All notable changes are documented here. Format based on
 
 - First public release.
 
+[1.1.2]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/v1.1.2
 [1.1.1]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/v1.1.1
+[#7]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/issues/7
 [1.1.0]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.1.0
 [1.0.0]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.0.0

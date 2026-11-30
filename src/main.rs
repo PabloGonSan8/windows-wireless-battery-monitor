@@ -20,7 +20,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_registry::CURRENT_USER;
@@ -206,7 +206,7 @@ struct App {
     text_font: HFONT,
     fg: Cell<COLORREF>,
     bg: Cell<COLORREF>,
-    right: Cell<i32>,
+    gap: Cell<i32>, // px between overlay's right edge and tray's left edge; tray grows -> we follow
     drag_x: Cell<i32>,
     refreshing: Cell<bool>,
     items: RefCell<Vec<Battery>>,
@@ -281,14 +281,12 @@ unsafe fn run() {
     let mut tb = RECT::default();
     let _ = GetWindowRect(taskbar, &mut tb);
     let height = tb.bottom - tb.top;
-    // Coordinates are relative to the taskbar (we live inside it as a child window).
-    // Default: just left of tray area. Drag to adjust; position is saved.
-    let mut tray = RECT::default();
-    if let Ok(t) = FindWindowExW(Some(taskbar), None, w!("TrayNotifyWnd"), PCWSTR::null()) {
-        let _ = GetWindowRect(t, &mut tray);
-    }
-    let tray_left = if tray.right > tray.left { tray.left - tb.left } else { tb.right - tb.left - 240 };
-    let right = CURRENT_USER.open(REG_PATH).and_then(|k| k.get_u32("Right")).map(|v| v as i32).unwrap_or(tray_left - 4);
+    // Anchored to the tray's left edge, so it moves when tray icons come and go. Drag to adjust; gap is saved.
+    // Pre-1.1.2 saved an absolute "Right"; convert it once.
+    let key = CURRENT_USER.open(REG_PATH);
+    let gap = key.as_ref().ok().and_then(|k| k.get_u32("Gap").ok()).map(|v| v as i32)
+        .or_else(|| key.as_ref().ok().and_then(|k| k.get_u32("Right").ok()).map(|v| tray_left(taskbar) - v as i32))
+        .unwrap_or(4);
 
     let dpi = GetDpiForWindow(taskbar).max(96) as i32;
     let mut icon_font = font("Segoe Fluent Icons", 110, dpi);
@@ -346,13 +344,14 @@ unsafe fn run() {
     let state: &'static App = Box::leak(Box::new(App {
         host, overlay, tip, taskbar, mutex, height, icon_font, text_font,
         fg: Cell::new(fg), bg: Cell::new(bg),
-        right: Cell::new(right), drag_x: Cell::new(0), refreshing: Cell::new(false),
+        gap: Cell::new(gap), drag_x: Cell::new(0), refreshing: Cell::new(false),
         items: RefCell::new(Vec::new()), warned: RefCell::new(Vec::new()),
     }));
     APP.with(|a| a.set(Some(state)));
 
     SetTimer(Some(host), TIMER_POLL, 30_000, None);
-    SetTimer(Some(host), TIMER_WATCHDOG, 5_000, None);
+    // ponytail: 1 s poll of tray width, SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE) if lag ever matters.
+    SetTimer(Some(host), TIMER_WATCHDOG, 1_000, None);
     refresh(state);
 
     let mut msg = MSG::default();
@@ -433,13 +432,23 @@ unsafe fn relayout(a: &App) {
     let dc = GetDC(Some(a.overlay));
     let w = layout(a, dc, false);
     ReleaseDC(Some(a.overlay), dc);
-    let _ = SetWindowPos(a.overlay, None, a.right.get() - w, 0, w, a.height, SWP_NOZORDER | SWP_NOACTIVATE);
+    let _ = SetWindowPos(a.overlay, None, tray_left(a.taskbar) - a.gap.get() - w, 0, w, a.height, SWP_NOZORDER | SWP_NOACTIVATE);
     let text = a.items.borrow().iter().map(|b| format!("{}: {}%", b.name, b.level)).collect::<Vec<_>>().join("\n");
     let mut buf: Vec<u16> = wide(&text).into_iter().chain([0]).collect();
     let ti = tool_info(a.overlay, PWSTR(buf.as_mut_ptr()));
     SendMessageW(a.tip, TTM_UPDATETIPTEXTW, None, Some(LPARAM(&ti as *const _ as isize)));
     let _ = ShowWindow(a.overlay, if n > 0 { SW_SHOWNOACTIVATE } else { SW_HIDE });
     let _ = InvalidateRect(Some(a.overlay), None, true);
+}
+
+/// Left edge of the notification area, in taskbar coordinates.
+unsafe fn tray_left(taskbar: HWND) -> i32 {
+    let (mut tb, mut tray) = (RECT::default(), RECT::default());
+    let _ = GetWindowRect(taskbar, &mut tb);
+    if let Ok(t) = FindWindowExW(Some(taskbar), None, w!("TrayNotifyWnd"), PCWSTR::null()) {
+        let _ = GetWindowRect(t, &mut tray);
+    }
+    if tray.right > tray.left { tray.left - tb.left } else { tb.right - tb.left - 240 }
 }
 
 /// Overlay rect in taskbar coordinates.
@@ -517,6 +526,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER if wp.0 == TIMER_POLL => refresh(a),
         WM_TIMER if wp.0 == TIMER_WATCHDOG => {
             // ponytail: explorer.exe restart destroys the taskbar (and us with it) -> just restart the app.
+            // Tray grew/shrank (update icon, new tray icon...) -> follow it. Not while dragging.
+            let r = overlay_rect(a);
+            let want = tray_left(a.taskbar) - a.gap.get();
+            if r.right != want && GetCapture() != a.overlay {
+                let _ = SetWindowPos(a.overlay, None, want - (r.right - r.left), r.top, 0, 0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
             if let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
                 if tb != a.taskbar {
                     let _ = CloseHandle(a.mutex);
@@ -564,9 +580,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONUP => {
             let _ = ReleaseCapture();
-            a.right.set(overlay_rect(a).right);
+            a.gap.set(tray_left(a.taskbar) - overlay_rect(a).right);
             if let Ok(k) = CURRENT_USER.create(REG_PATH) {
-                let _ = k.set_u32("Right", a.right.get() as u32);
+                let _ = k.set_u32("Gap", a.gap.get() as u32);
+                let _ = k.remove_value("Right");
             }
         }
         // Show menu manually: WM_CONTEXTMENU doesn't arrive reliably inside explorer's taskbar.

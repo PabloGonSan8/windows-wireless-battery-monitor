@@ -40,7 +40,7 @@ sin una aplicación distinta para cada marca.
 - 🔴 **Aviso de batería baja**: el nivel se pone en rojo al 20 % o menos y Windows
   muestra una notificación una vez cuando el dispositivo llega a ese nivel.
 - 🌗 Sigue el **tema claro/oscuro** de Windows, también si lo cambias en caliente.
-- ↔️ **Arrastrable**; la posición se recuerda.
+- ↔️ **Arrastrable**; la posición se recuerda y se desplaza sola cuando aparecen o desaparecen iconos en la bandeja.
 - 🚀 Opción **Iniciar con Windows** en el menú.
 - 🌍 Menú en **español o inglés** según el idioma de Windows.
 - 🪶 **Ligero**: un ejecutable nativo en Rust de ~300 KB y ~5 MB de memoria privada
@@ -91,7 +91,7 @@ funcione o no. No hace falta saber programar; son dos minutos.
 <details>
 <summary><b>Mi dispositivo está conectado pero no aparece.</b></summary>
 
-Abre una terminal en la carpeta del ejecutable y ejecuta:
+Abre **PowerShell** en la carpeta del ejecutable y ejecuta (en Git Bash usa `| cat` en vez de `| more`):
 
 ```powershell
 .\WirelessBatteryMonitor.exe --list | more

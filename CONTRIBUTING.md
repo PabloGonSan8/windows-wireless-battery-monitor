@@ -65,6 +65,13 @@ Versioning follows [SemVer](https://semver.org): new features → minor, fixes �
 Use the [bug report form](https://github.com/PabloGonSan8/windows-wireless-battery-monitor/issues/new?template=bug_report.yml).
 For security problems, see [SECURITY.md](SECURITY.md) — do not open a public issue.
 
+## Working on an issue
+
+Before starting work on an issue, assign it to yourself and make sure it has at least one
+label, plus **Priority**, **Effort** and **Start date** under *Fields*. Until it has an
+assignee and a label, the [issue-triage workflow](.github/workflows/issue-triage.yml)
+keeps the `needs-triage` label on it.
+
 ## License
 
 By contributing you agree that your contributions are licensed under the [MIT License](LICENSE).

@@ -42,7 +42,7 @@ flyouts, no vendor app per brand.
 - 🔴 **Low-battery warning**: the level turns red at 20 % or below, and a Windows
   notification is shown once when a device drops there.
 - 🌗 Follows the Windows **light/dark theme**, including live switching.
-- ↔️ **Drag to reposition**; the position is remembered.
+- ↔️ **Drag to reposition**; the position is remembered and the overlay moves along when tray icons appear or disappear.
 - 🚀 Optional **Start with Windows** from the menu.
 - 🌍 Menu in **English or Spanish**, following the Windows display language.
 - 🪶 **Tiny**: one native Rust executable, ~300 KB on disk, ~5 MB of private memory
@@ -96,7 +96,7 @@ whether it works or not. No programming knowledge needed; it takes two minutes.
 <details>
 <summary><b>My device is connected but doesn't show up.</b></summary>
 
-Open a terminal in the folder of the executable and run:
+Open **PowerShell** in the folder of the executable and run (in Git Bash use `| cat` instead of `| more`):
 
 ```powershell
 .\WirelessBatteryMonitor.exe --list | more
@@ -205,7 +205,7 @@ no UI framework, no async runtime, one source file.
 
 | Location | Value | Meaning |
 | --- | --- | --- |
-| `HKCU\Software\WirelessBatteryMonitor` | `Right` | Horizontal position of the overlay (px) |
+| `HKCU\Software\WirelessBatteryMonitor` | `Gap` | Distance (px) from the overlay to the notification area; the overlay follows the tray as icons appear |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `WirelessBatteryMonitor` | Present when *Start with Windows* is on |
 
 ### Known limitations
