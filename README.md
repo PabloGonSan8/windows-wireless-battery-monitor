@@ -39,8 +39,9 @@ flyouts, no vendor app per brand.
 - 🔋 **All your devices at once**, inline in the taskbar (not hidden behind a tray icon).
 - 🎧 **Bluetooth Classic** (Hands-Free profile) and **Bluetooth Low Energy** (GATT Battery Service).
 - 🖱️ **Device icons** for mouse, keyboard, headphones and gamepad.
-- 🔴 **Low-battery warning**: the level turns red at 20 % or below, and a Windows
-  notification is shown once when a device drops there.
+- 🔴 **Low-battery warning**: the level turns red at 20 % or below (configurable), and a Windows
+  notification is shown once when a device drops there (can be turned off).
+- 🙈 **Hide devices** you do not care about, from the menu.
 - 🌗 Follows the Windows **light/dark theme**, including live switching.
 - ↔️ **Drag to reposition**; the position is remembered and the overlay moves along when tray icons appear or disappear.
 - 🚀 Optional **Start with Windows** from the menu.
@@ -70,7 +71,7 @@ flyouts, no vendor app per brand.
 | --- | --- |
 | Hover the overlay | Tooltip with the full device names and levels |
 | Left-drag the overlay | Move it horizontally (position is saved) |
-| Right-click the overlay or tray icon | Menu: **Refresh**, **Start with Windows**, **Exit** |
+| Right-click the overlay or tray icon | Menu: **Refresh**, **Show devices**, **Low battery at**, **Low battery notifications**, **Start with Windows**, **Exit** |
 
 The levels refresh every 30 seconds.
 
@@ -152,19 +153,19 @@ It is developed and tested on Windows 11 with the taskbar at the bottom. Windows
 
 1. Right-click the overlay and untick **Start with Windows**.
 2. Click **Exit** and delete the `.exe`.
-3. Optionally delete the registry key `HKCU\Software\WirelessBatteryMonitor` (it only stores the overlay position).
+3. Optionally delete the registry key `HKCU\Software\WirelessBatteryMonitor` (it only stores the position and menu choices).
 </details>
 
 <details>
 <summary><b>Can I change the 20 % threshold, or hide a device?</b></summary>
 
-Not yet. Both are on the [roadmap](ROADMAP.md) — upvote or comment on the issues there.
+Yes, since 1.2.0. Right-click the overlay or tray icon → **Low battery at** to pick the threshold,
+or **Show devices** to untick a device.
 </details>
 
 ## Roadmap
 
-Planned work lives in [ROADMAP.md](ROADMAP.md). Highlights: configurable low-battery
-threshold, hiding devices, code signing, `winget`/Scoop packages, and verified
+Planned work lives in [ROADMAP.md](ROADMAP.md). Highlights: code signing, `winget`/Scoop packages, and verified
 Windows 10 support.
 
 ## For developers
@@ -206,6 +207,9 @@ no UI framework, no async runtime, one source file.
 | Location | Value | Meaning |
 | --- | --- | --- |
 | `HKCU\Software\WirelessBatteryMonitor` | `Gap` | Distance (px) from the overlay to the notification area; the overlay follows the tray as icons appear |
+| `HKCU\Software\WirelessBatteryMonitor` | `Threshold` | Low-battery level in % (default 20) |
+| `HKCU\Software\WirelessBatteryMonitor` | `Notify` | `0` turns low-battery notifications off |
+| `HKCU\Software\WirelessBatteryMonitor` | `Hidden` | Device names hidden from the overlay (multi-string) |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `WirelessBatteryMonitor` | Present when *Start with Windows* is on |
 
 ### Known limitations

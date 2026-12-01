@@ -7,11 +7,8 @@ Want something? Comment on (or 👍) the linked issue, or open a
 Guiding principle: stay a tiny, single-purpose, dependency-light app. Features that
 need a settings window, a service or an installer must clearly earn their place.
 
-## Next (1.2)
+## Next (1.3)
 
-- [ ] **Configurable low-battery threshold** (today fixed at 20 %), from the menu.
-- [ ] **Hide a device** from the overlay (e.g. a headset you don't care about), from the menu.
-- [ ] **Turn low-battery notifications on/off** from the menu.
 - [ ] **Verify Windows 10** support and document the result.
 - [ ] **Taskbar on top / on the side / multi-monitor**: test and fix the positioning.
 

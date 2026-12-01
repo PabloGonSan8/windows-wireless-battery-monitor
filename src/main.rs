@@ -186,7 +186,8 @@ fn glyph_from_name(name: &str) -> Option<char> {
 const REG_PATH: &str = r"Software\WirelessBatteryMonitor";
 const RUN_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APP_NAME: &str = "WirelessBatteryMonitor";
-const LOW_BATTERY: i32 = 20;
+const LOW_BATTERY: i32 = 20; // default threshold
+const THRESHOLDS: [i32; 5] = [10, 15, 20, 25, 30];
 const WM_RESULTS: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
 const TIMER_POLL: usize = 1;
@@ -194,6 +195,9 @@ const TIMER_WATCHDOG: usize = 2;
 const CMD_REFRESH: usize = 1;
 const CMD_STARTUP: usize = 2;
 const CMD_EXIT: usize = 3;
+const CMD_NOTIFY: usize = 4;
+const CMD_THRESHOLD: usize = 100; // + percent
+const CMD_DEVICE: usize = 1000; // + index into menu_names()
 
 struct App {
     host: HWND, // hidden top-level: timers, tray icon, menu owner
@@ -202,6 +206,7 @@ struct App {
     taskbar: HWND,
     mutex: HANDLE,
     height: i32,
+    dpi: i32, // taskbar DPI at startup; fonts, height and gap are sized for it
     icon_font: HFONT,
     text_font: HFONT,
     fg: Cell<COLORREF>,
@@ -211,6 +216,28 @@ struct App {
     refreshing: Cell<bool>,
     items: RefCell<Vec<Battery>>,
     warned: RefCell<Vec<String>>, // devices already notified as low
+    threshold: Cell<i32>,         // low-battery level, %
+    notify: Cell<bool>,           // show low-battery notifications
+    hidden: RefCell<Vec<String>>, // device names hidden from the overlay
+}
+
+fn shown(a: &App, b: &Battery) -> bool { !a.hidden.borrow().contains(&b.name) }
+
+/// Devices listed in the menu: connected ones plus hidden ones (so a hidden, disconnected device can be unhidden).
+fn menu_names(items: &[Battery], hidden: &[String]) -> Vec<String> {
+    let mut n: Vec<String> = items.iter().map(|b| b.name.clone()).chain(hidden.iter().cloned()).collect();
+    n.sort();
+    n.dedup();
+    n
+}
+
+fn save_settings(a: &App) {
+    let Ok(k) = CURRENT_USER.create(REG_PATH) else { return };
+    let _ = k.set_u32("Threshold", a.threshold.get() as u32);
+    let _ = k.set_u32("Notify", a.notify.get() as u32);
+    let hidden = a.hidden.borrow();
+    let _ = if hidden.is_empty() { k.remove_value("Hidden") }
+        else { k.set_multi_string("Hidden", &hidden.iter().map(String::as_str).collect::<Vec<_>>()) };
 }
 
 thread_local! { static APP: Cell<Option<&'static App>> = const { Cell::new(None) }; }
@@ -282,13 +309,19 @@ unsafe fn run() {
     let _ = GetWindowRect(taskbar, &mut tb);
     let height = tb.bottom - tb.top;
     // Anchored to the tray's left edge, so it moves when tray icons come and go. Drag to adjust; gap is saved.
-    // Pre-1.1.2 saved an absolute "Right"; convert it once.
-    let key = CURRENT_USER.open(REG_PATH);
-    let gap = key.as_ref().ok().and_then(|k| k.get_u32("Gap").ok()).map(|v| v as i32)
-        .or_else(|| key.as_ref().ok().and_then(|k| k.get_u32("Right").ok()).map(|v| tray_left(taskbar) - v as i32))
-        .unwrap_or(4);
-
+    // "Gap" is saved at 96 DPI so it survives scale changes. Pre-1.1.2 saved an absolute "Right" (px); convert it once.
     let dpi = GetDpiForWindow(taskbar).max(96) as i32;
+    let key = CURRENT_USER.open(REG_PATH);
+    let gap = key.as_ref().ok().and_then(|k| k.get_u32("Gap").ok()).map(|v| v as i32 * dpi / 96)
+        .or_else(|| key.as_ref().ok().and_then(|k| k.get_u32("Right").ok()).map(|v| tray_left(taskbar) - v as i32))
+        .unwrap_or(4 * dpi / 96)
+        .max(0); // negative gap = overlay covers tray icons (stale "Right" from a narrower tray)
+    let k = key.as_ref().ok();
+    let threshold = k.and_then(|k| k.get_u32("Threshold").ok()).map(|v| v as i32)
+        .filter(|v| (1..=99).contains(v)).unwrap_or(LOW_BATTERY);
+    let notify = k.and_then(|k| k.get_u32("Notify").ok()).is_none_or(|v| v != 0);
+    let hidden = k.and_then(|k| k.get_multi_string("Hidden").ok()).unwrap_or_default();
+
     let mut icon_font = font("Segoe Fluent Icons", 110, dpi);
     if !font_exists(icon_font, "Segoe Fluent Icons") {
         let _ = DeleteObject(icon_font.into());
@@ -342,10 +375,11 @@ unsafe fn run() {
     let _ = Shell_NotifyIconW(NIM_ADD, &nid);
 
     let state: &'static App = Box::leak(Box::new(App {
-        host, overlay, tip, taskbar, mutex, height, icon_font, text_font,
+        host, overlay, tip, taskbar, mutex, height, dpi, icon_font, text_font,
         fg: Cell::new(fg), bg: Cell::new(bg),
         gap: Cell::new(gap), drag_x: Cell::new(0), refreshing: Cell::new(false),
         items: RefCell::new(Vec::new()), warned: RefCell::new(Vec::new()),
+        threshold: Cell::new(threshold), notify: Cell::new(notify), hidden: RefCell::new(hidden),
     }));
     APP.with(|a| a.set(Some(state)));
 
@@ -410,8 +444,8 @@ unsafe fn layout(a: &App, dc: HDC, draw: bool) -> i32 {
     SetBkMode(dc, TRANSPARENT);
     let old = SelectObject(dc, a.text_font.into());
     let mut x = 6;
-    for b in a.items.borrow().iter() {
-        let color = if b.level <= LOW_BATTERY { rgb(255, 99, 71) } else { a.fg.get() };
+    for b in a.items.borrow().iter().filter(|b| shown(a, b)) {
+        let color = if b.level <= a.threshold.get() { rgb(255, 99, 71) } else { a.fg.get() };
         SetTextColor(dc, color);
         for (f, s, gap) in [(a.icon_font, wide(&b.glyph.to_string()), 3), (a.text_font, wide(&format!("{}%", b.level)), 12)] {
             SelectObject(dc, f.into());
@@ -428,12 +462,12 @@ unsafe fn layout(a: &App, dc: HDC, draw: bool) -> i32 {
 }
 
 unsafe fn relayout(a: &App) {
-    let n = a.items.borrow().len();
+    let n = a.items.borrow().iter().filter(|b| shown(a, b)).count();
     let dc = GetDC(Some(a.overlay));
     let w = layout(a, dc, false);
     ReleaseDC(Some(a.overlay), dc);
     let _ = SetWindowPos(a.overlay, None, tray_left(a.taskbar) - a.gap.get() - w, 0, w, a.height, SWP_NOZORDER | SWP_NOACTIVATE);
-    let text = a.items.borrow().iter().map(|b| format!("{}: {}%", b.name, b.level)).collect::<Vec<_>>().join("\n");
+    let text = a.items.borrow().iter().filter(|b| shown(a, b)).map(|b| format!("{}: {}%", b.name, b.level)).collect::<Vec<_>>().join("\n");
     let mut buf: Vec<u16> = wide(&text).into_iter().chain([0]).collect();
     let ti = tool_info(a.overlay, PWSTR(buf.as_mut_ptr()));
     SendMessageW(a.tip, TTM_UPDATETIPTEXTW, None, Some(LPARAM(&ti as *const _ as isize)));
@@ -474,8 +508,31 @@ unsafe fn show_menu(a: &App) {
     let Ok(menu) = CreatePopupMenu() else { return };
     let startup = run_at_startup();
     let label = |en, es| HSTRING::from(tr(en, es));
+    let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+    let names = menu_names(&a.items.borrow(), &a.hidden.borrow());
+
+    let devices = CreatePopupMenu().unwrap_or_default();
+    for (i, n) in names.iter().enumerate() {
+        let on = !a.hidden.borrow().contains(n);
+        let _ = AppendMenuW(devices, MF_STRING | check(on), CMD_DEVICE + i, &HSTRING::from(n.as_str()));
+    }
+    if names.is_empty() {
+        let _ = AppendMenuW(devices, MF_STRING | MF_GRAYED, 0, &label("No devices", "Sin dispositivos"));
+    }
+    let levels = CreatePopupMenu().unwrap_or_default();
+    for t in THRESHOLDS {
+        let _ = AppendMenuW(levels, MF_STRING | check(t == a.threshold.get()), CMD_THRESHOLD + t as usize,
+            &HSTRING::from(format!("{t} %")));
+    }
+
     let _ = AppendMenuW(menu, MF_STRING, CMD_REFRESH, &label("Refresh", "Actualizar"));
-    let _ = AppendMenuW(menu, MF_STRING | if startup { MF_CHECKED } else { MF_UNCHECKED }, CMD_STARTUP,
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_POPUP, devices.0 as usize, &label("Show devices", "Mostrar dispositivos"));
+    let _ = AppendMenuW(menu, MF_POPUP, levels.0 as usize, &label("Low battery at", "Batería baja al"));
+    let _ = AppendMenuW(menu, MF_STRING | check(a.notify.get()), CMD_NOTIFY,
+        &label("Low battery notifications", "Avisos de batería baja"));
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING | check(startup), CMD_STARTUP,
         &label("Start with Windows", "Iniciar con Windows"));
     let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, &label("Exit", "Salir"));
     let mut pt = POINT::default();
@@ -484,22 +541,49 @@ unsafe fn show_menu(a: &App) {
     let _ = SetForegroundWindow(a.host);
     let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, None, a.host, None);
     let _ = PostMessageW(Some(a.host), WM_NULL, WPARAM(0), LPARAM(0));
-    let _ = DestroyMenu(menu);
+    let _ = DestroyMenu(menu); // also destroys the submenus
     match cmd.0 as usize {
         CMD_REFRESH => refresh(a),
         CMD_STARTUP => set_run_at_startup(!startup),
         CMD_EXIT => quit(a),
+        CMD_NOTIFY => {
+            a.notify.set(!a.notify.get());
+            save_settings(a);
+        }
+        c if (CMD_THRESHOLD..CMD_DEVICE).contains(&c) => {
+            a.threshold.set((c - CMD_THRESHOLD) as i32);
+            a.warned.borrow_mut().clear(); // re-evaluate against the new level
+            save_settings(a);
+            relayout(a);
+            warn_low(a);
+        }
+        c if c >= CMD_DEVICE => {
+            let Some(n) = names.get(c - CMD_DEVICE) else { return };
+            {
+                let mut hidden = a.hidden.borrow_mut();
+                match hidden.iter().position(|h| h == n) {
+                    Some(i) => { hidden.remove(i); }
+                    None => hidden.push(n.clone()),
+                }
+            }
+            save_settings(a);
+            relayout(a);
+        }
         _ => {}
     }
 }
 
-/// Tray balloon (a toast on Windows 10/11) once per device each time it drops to LOW_BATTERY.
+/// Tray balloon (a toast on Windows 10/11) once per device each time it drops to the threshold.
 unsafe fn warn_low(a: &App) {
     let items = a.items.borrow();
     let mut warned = a.warned.borrow_mut();
+    let t = a.threshold.get();
     // Re-arm once charged a bit (5 % hysteresis avoids repeats when hovering at the threshold) or disconnected.
-    warned.retain(|n| items.iter().any(|b| &b.name == n && b.level <= LOW_BATTERY + 5));
-    for b in items.iter().filter(|b| b.level <= LOW_BATTERY) {
+    warned.retain(|n| items.iter().any(|b| &b.name == n && b.level <= t + 5));
+    if !a.notify.get() {
+        return;
+    }
+    for b in items.iter().filter(|b| b.level <= t && shown(a, b)) {
         if warned.contains(&b.name) {
             continue;
         }
@@ -533,8 +617,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let _ = SetWindowPos(a.overlay, None, want - (r.right - r.left), r.top, 0, 0,
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
+            // Also restart on scale/resolution/monitor/taskbar-size change: fonts and height are baked in at startup.
             if let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
-                if tb != a.taskbar {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(tb, &mut r);
+                if tb != a.taskbar || r.bottom - r.top != a.height || GetDpiForWindow(tb).max(96) as i32 != a.dpi {
                     let _ = CloseHandle(a.mutex);
                     if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).spawn();
@@ -580,9 +667,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONUP => {
             let _ = ReleaseCapture();
-            a.gap.set(tray_left(a.taskbar) - overlay_rect(a).right);
+            // Dropped onto the tray -> snap back to its edge instead of covering icons.
+            a.gap.set((tray_left(a.taskbar) - overlay_rect(a).right).max(0));
+            relayout(a);
             if let Ok(k) = CURRENT_USER.create(REG_PATH) {
-                let _ = k.set_u32("Gap", a.gap.get() as u32);
+                let _ = k.set_u32("Gap", (a.gap.get() * 96 / a.dpi) as u32);
                 let _ = k.remove_value("Right");
             }
         }
@@ -613,5 +702,12 @@ mod tests {
         dedup(&mut r);
         let got: Vec<_> = r.iter().map(|b| (b.name.as_str(), b.classic)).collect();
         assert_eq!(got, [("Buds", true), ("Pad", false), ("Pad", false)]);
+    }
+
+    #[test]
+    fn menu_lists_connected_and_hidden_once() {
+        let bat = |name: &str| Battery { name: name.into(), level: 50, glyph: BLUETOOTH, classic: true };
+        let names = menu_names(&[bat("Mouse"), bat("Buds")], &["Buds".into(), "Old pad".into()]);
+        assert_eq!(names, ["Buds", "Mouse", "Old pad"]);
     }
 }
