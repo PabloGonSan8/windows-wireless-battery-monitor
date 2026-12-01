@@ -3,6 +3,26 @@
 All notable changes are documented here. Format based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org).
 
+## [1.2.0]
+
+### Added
+- **Show devices** submenu: untick a device to hide it from the overlay, tooltip and notifications.
+  Hidden devices stay listed (even when disconnected) so they can be shown again.
+- **Low battery at** submenu: pick the low-battery threshold (10, 15, 20, 25 or 30 %; default 20 %).
+- **Low battery notifications** menu option to turn the Windows notification on or off.
+- New registry values `Threshold`, `Notify` and `Hidden` store these choices.
+
+### Fixed
+- The overlay could still cover the leftmost tray icons (e.g. the `^` hidden-icons chevron)
+  after upgrading: an old `Right` saved while the tray was narrower became a negative gap.
+  The gap is now never negative, and dropping the overlay onto the tray snaps it back to the edge.
+- Changing display scale, resolution, primary monitor or taskbar size left the overlay with the
+  old font size and height. The app now restarts itself within a second when any of these change.
+
+### Changed
+- `Gap` is now saved at 96 DPI (scaled to the current DPI on load), so the chosen spacing
+  survives scale changes.
+
 ## [1.1.2]
 
 ### Fixed
@@ -51,8 +71,9 @@ All notable changes are documented here. Format based on
 
 - First public release.
 
-[1.1.2]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/v1.1.2
-[1.1.1]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/v1.1.1
+[1.2.0]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.2.0
+[1.1.2]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.1.2
+[1.1.1]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.1.1
 [#7]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/issues/7
 [1.1.0]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.1.0
 [1.0.0]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.0.0

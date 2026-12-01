@@ -37,8 +37,9 @@ sin una aplicación distinta para cada marca.
 - 🔋 **Todos tus dispositivos a la vez**, dentro de la barra de tareas (no escondidos tras un icono).
 - 🎧 **Bluetooth Classic** (perfil Hands-Free) y **Bluetooth Low Energy** (servicio GATT de batería).
 - 🖱️ **Iconos** de ratón, teclado, auriculares y mando.
-- 🔴 **Aviso de batería baja**: el nivel se pone en rojo al 20 % o menos y Windows
-  muestra una notificación una vez cuando el dispositivo llega a ese nivel.
+- 🔴 **Aviso de batería baja**: el nivel se pone en rojo al 20 % o menos (configurable) y Windows
+  muestra una notificación una vez cuando el dispositivo llega a ese nivel (desactivable).
+- 🙈 **Oculta dispositivos** que no te interesen, desde el menú.
 - 🌗 Sigue el **tema claro/oscuro** de Windows, también si lo cambias en caliente.
 - ↔️ **Arrastrable**; la posición se recuerda y se desplaza sola cuando aparecen o desaparecen iconos en la bandeja.
 - 🚀 Opción **Iniciar con Windows** en el menú.
@@ -65,7 +66,7 @@ sin una aplicación distinta para cada marca.
 | --- | --- |
 | Pasar el ratón por encima | Tooltip con nombres completos y niveles |
 | Arrastrar con el botón izquierdo | Moverlo en horizontal (se guarda la posición) |
-| Clic derecho en el overlay o en el icono de la bandeja | Menú: **Actualizar**, **Iniciar con Windows**, **Salir** |
+| Clic derecho en el overlay o en el icono de la bandeja | Menú: **Actualizar**, **Mostrar dispositivos**, **Batería baja al**, **Avisos de batería baja**, **Iniciar con Windows**, **Salir** |
 
 Los niveles se actualizan cada 30 segundos.
 
@@ -128,13 +129,14 @@ posiciones **no están probadas**; los informes son muy bienvenidos.
 
 1. Clic derecho en el overlay y desmarca **Iniciar con Windows**.
 2. Pulsa **Salir** y borra el `.exe`.
-3. Opcional: borra la clave `HKCU\Software\WirelessBatteryMonitor` (solo guarda la posición).
+3. Opcional: borra la clave `HKCU\Software\WirelessBatteryMonitor` (solo guarda la posición y las opciones del menú).
 </details>
 
 <details>
 <summary><b>¿Puedo cambiar el umbral del 20 % u ocultar un dispositivo?</b></summary>
 
-Todavía no. Ambas cosas están en el [roadmap](ROADMAP.md).
+Sí, desde la 1.2.0. Clic derecho en el overlay o en el icono de la bandeja → **Batería baja al** para
+elegir el umbral, o **Mostrar dispositivos** para desmarcar uno.
 </details>
 
 ## Para desarrolladores
