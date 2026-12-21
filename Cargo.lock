@@ -399,10 +399,11 @@ dependencies = [
 
 [[package]]
 name = "wireless-battery-monitor"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "embed-resource",
  "windows",
  "windows-collections",
+ "windows-future",
  "windows-registry",
 ]

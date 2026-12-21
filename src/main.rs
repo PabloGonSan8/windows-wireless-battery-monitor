@@ -1,7 +1,8 @@
 #![windows_subsystem = "windows"]
 
 use std::cell::{Cell, RefCell};
-use windows::core::{w, Interface, HSTRING, IInspectable, PCWSTR, PWSTR};
+use std::time::{Duration, Instant};
+use windows::core::{w, Interface, RuntimeType, HSTRING, IInspectable, PCWSTR, PWSTR};
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristicUuids, GattCommunicationStatus, GattServiceUuids,
 };
@@ -9,6 +10,7 @@ use windows::Devices::Bluetooth::{BluetoothCacheMode, BluetoothConnectionStatus,
 use windows::Devices::Enumeration::Pnp::{PnpObject, PnpObjectType};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows_collections::IIterable;
+use windows_future::{AsyncStatus, IAsyncOperation};
 use windows::Foundation::{IPropertyValue, PropertyType};
 use windows::Storage::Streams::DataReader;
 use windows::Win32::Foundation::*;
@@ -42,10 +44,46 @@ const KEYBOARD: char = '\u{E765}';
 const GAMEPAD: char = '\u{E7FC}';
 const BLUETOOTH: char = '\u{E702}';
 
-fn read_all() -> Vec<Battery> {
+/// How long one refresh may take before it must report whatever it could read.
+/// Polls happen every 30 s, so a slower refresh would pile up behind the `refreshing` guard.
+const REFRESH_BUDGET: Duration = Duration::from_secs(20);
+
+/// Waits for a WinRT async operation until `deadline`, then cancels it and gives up.
+/// `join()` blocks forever when the operation never completes (e.g. a GATT read racing a
+/// disconnection, or an enumeration while the Bluetooth stack is tearing a link down), which
+/// used to leave `refreshing` set for good and freeze the overlay on the last percentage.
+fn wait<T: RuntimeType>(op: windows::core::Result<IAsyncOperation<T>>, deadline: Instant) -> Option<T> {
+    let op = op.ok()?;
+    loop {
+        match op.Status().ok()? {
+            AsyncStatus::Completed => return op.GetResults().ok(),
+            AsyncStatus::Started => {}
+            _ => return None,
+        }
+        if Instant::now() >= deadline {
+            let _ = op.Cancel();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Keeps a reading only if the device was connected both before and after it was taken.
+/// Windows keeps the last battery value of a paired device that is off (PnP still reports it
+/// once the link is gone), so a value read across a disconnection must not be shown.
+fn if_still_connected<T>(
+    before: Option<BluetoothConnectionStatus>,
+    value: Option<T>,
+    after: Option<BluetoothConnectionStatus>,
+) -> Option<T> {
+    let up = Some(BluetoothConnectionStatus::Connected);
+    if before == up && after == up { value } else { None }
+}
+
+fn read_all(deadline: Instant) -> Vec<Battery> {
     let mut r = Vec::new();
-    let _ = read_classic(&mut r);
-    let _ = read_low_energy(&mut r);
+    let _ = read_classic(&mut r, deadline);
+    let _ = read_low_energy(&mut r, deadline);
     dedup(&mut r);
     r
 }
@@ -73,20 +111,33 @@ fn num(v: &IInspectable) -> Option<i64> {
     })
 }
 
-fn read_classic(out: &mut Vec<Battery>) -> windows::core::Result<()> {
+fn read_classic(out: &mut Vec<Battery>, deadline: Instant) -> windows::core::Result<()> {
     const ADDR: &str = "System.Devices.Aep.DeviceAddress";
     let sel = BluetoothDevice::GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus::Connected)?;
-    let connected = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&sel, &props(&[ADDR]))?.join()?;
+    let connected = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&sel, &props(&[ADDR]))?;
+    // The "Connected" selector also matches devices whose AEP `IssueInquiry` flag is off, i.e.
+    // paired devices that are not connected, so each candidate is confirmed below against its
+    // live `ConnectionStatus` as well. No answer in time means we could not confirm anything.
+    let Some(connected) = wait(Ok(connected), deadline) else { return Ok(()) };
     if connected.Size()? == 0 {
         return Ok(());
     }
     let key = HSTRING::from(BATTERY_KEY);
-    let nodes = PnpObject::FindAllAsync(PnpObjectType::Device, &props(&[BATTERY_KEY]))?.join()?;
+    let Some(nodes) = wait(PnpObject::FindAllAsync(PnpObjectType::Device, &props(&[BATTERY_KEY])), deadline)
+    else { return Ok(()) };
     for dev in connected {
         let Ok(mac) = dev.Properties()?.Lookup(&HSTRING::from(ADDR)).and_then(|v| v.cast::<IPropertyValue>()?.GetString())
         else { continue };
         let mac = mac.to_string().replace(':', "").to_uppercase();
         if mac.is_empty() {
+            continue;
+        }
+        // PnP keeps the last battery level of a paired device that is switched off; confirm the
+        // link is up around the lookup so a disconnected headset stops being reported.
+        let Ok(id) = dev.Id() else { continue };
+        let Some(device) = wait(BluetoothDevice::FromIdAsync(&id), deadline) else { continue };
+        let before = device.ConnectionStatus().ok();
+        if before != Some(BluetoothConnectionStatus::Connected) {
             continue;
         }
         let level = (&nodes).into_iter().find_map(|n| {
@@ -95,23 +146,23 @@ fn read_classic(out: &mut Vec<Battery>) -> windows::core::Result<()> {
             }
             num(&n.Properties().ok()?.Lookup(&key).ok()?)
         });
-        if let Some(level) = level {
-            let name = dev.Name()?.to_string();
-            // Battery via Hands-Free profile => almost always audio.
-            let glyph = glyph_from_name(&name).unwrap_or(HEADPHONES);
-            out.push(Battery { name, level: level as i32, glyph, classic: true });
-        }
+        let Some(level) = if_still_connected(before, level, device.ConnectionStatus().ok()) else { continue };
+        let name = dev.Name()?.to_string();
+        // Battery via Hands-Free profile => almost always audio.
+        let glyph = glyph_from_name(&name).unwrap_or(HEADPHONES);
+        out.push(Battery { name, level: level as i32, glyph, classic: true });
     }
     Ok(())
 }
 
-fn read_low_energy(out: &mut Vec<Battery>) -> windows::core::Result<()> {
+fn read_low_energy(out: &mut Vec<Battery>, deadline: Instant) -> windows::core::Result<()> {
     const CAT: &str = "System.Devices.Aep.Bluetooth.Le.Appearance.Category";
     const SUB: &str = "System.Devices.Aep.Bluetooth.Le.Appearance.Subcategory";
     let sel = BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus::Connected)?;
-    let connected = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&sel, &props(&[CAT, SUB]))?.join()?;
+    let connected = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&sel, &props(&[CAT, SUB]))?;
+    let Some(connected) = wait(Ok(connected), deadline) else { return Ok(()) };
     for info in connected {
-        let Some(level) = read_le_level(&info.Id()?) else { continue };
+        let Some(level) = read_le_level(&info.Id()?, deadline) else { continue };
         let name = info.Name()?.to_string();
         let appearance = || -> Option<char> {
             let p = info.Properties().ok()?;
@@ -131,12 +182,21 @@ fn read_low_energy(out: &mut Vec<Battery>) -> windows::core::Result<()> {
     Ok(())
 }
 
-fn read_le_level(id: &HSTRING) -> Option<i32> {
-    let dev = BluetoothLEDevice::FromIdAsync(id).ok()?.join().ok()?;
+fn read_le_level(id: &HSTRING, deadline: Instant) -> Option<i32> {
+    let dev = wait(BluetoothLEDevice::FromIdAsync(id), deadline)?;
+    // The device can disconnect after the connected-device query in `read_low_energy`.
+    // Opening a BluetoothLEDevice handle may also race with that transition, so do not
+    // report a battery level unless the device is still connected around the GATT read.
+    let before = dev.ConnectionStatus().ok();
+    if before != Some(BluetoothConnectionStatus::Connected) {
+        let _ = dev.Close();
+        return None;
+    }
     let level = (|| {
-        let svcs = dev
-            .GetGattServicesForUuidWithCacheModeAsync(GattServiceUuids::Battery().ok()?, BluetoothCacheMode::Uncached)
-            .ok()?.join().ok()?;
+        let svcs = wait(
+            dev.GetGattServicesForUuidWithCacheModeAsync(GattServiceUuids::Battery().ok()?, BluetoothCacheMode::Uncached),
+            deadline,
+        )?;
         if svcs.Status().ok()? != GattCommunicationStatus::Success {
             return None;
         }
@@ -144,15 +204,16 @@ fn read_le_level(id: &HSTRING) -> Option<i32> {
         for svc in svcs.Services().ok()? {
             if level.is_none() {
                 level = (|| {
-                    let chars = svc
-                        .GetCharacteristicsForUuidWithCacheModeAsync(
-                            GattCharacteristicUuids::BatteryLevel().ok()?, BluetoothCacheMode::Uncached)
-                        .ok()?.join().ok()?;
+                    let chars = wait(
+                        svc.GetCharacteristicsForUuidWithCacheModeAsync(
+                            GattCharacteristicUuids::BatteryLevel().ok()?, BluetoothCacheMode::Uncached),
+                        deadline,
+                    )?;
                     if chars.Status().ok()? != GattCommunicationStatus::Success {
                         return None;
                     }
                     let c = chars.Characteristics().ok()?.GetAt(0).ok()?;
-                    let read = c.ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached).ok()?.join().ok()?;
+                    let read = wait(c.ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached), deadline)?;
                     if read.Status().ok()? != GattCommunicationStatus::Success {
                         return None;
                     }
@@ -167,6 +228,7 @@ fn read_le_level(id: &HSTRING) -> Option<i32> {
         }
         level
     })();
+    let level = if_still_connected(before, level, dev.ConnectionStatus().ok());
     let _ = dev.Close(); // release the BLE connection handle
     level
 }
@@ -213,7 +275,7 @@ struct App {
     bg: Cell<COLORREF>,
     gap: Cell<i32>, // px between overlay's right edge and tray's left edge; tray grows -> we follow
     drag_x: Cell<i32>,
-    refreshing: Cell<bool>,
+    refreshing: Cell<Option<Instant>>, // when the in-flight refresh started
     items: RefCell<Vec<Battery>>,
     warned: RefCell<Vec<String>>, // devices already notified as low
     threshold: Cell<i32>,         // low-battery level, %
@@ -275,7 +337,7 @@ fn main() {
         // (a pipe, as in `--list | more`, already has a handle and is left alone).
         unsafe { let _ = AttachConsole(ATTACH_PARENT_PROCESS); }
         println!();
-        for b in read_all() {
+        for b in read_all(Instant::now() + REFRESH_BUDGET) {
             println!("{}: {}%", b.name, b.level);
         }
         return;
@@ -377,7 +439,7 @@ unsafe fn run() {
     let state: &'static App = Box::leak(Box::new(App {
         host, overlay, tip, taskbar, mutex, height, dpi, icon_font, text_font,
         fg: Cell::new(fg), bg: Cell::new(bg),
-        gap: Cell::new(gap), drag_x: Cell::new(0), refreshing: Cell::new(false),
+        gap: Cell::new(gap), drag_x: Cell::new(0), refreshing: Cell::new(None),
         items: RefCell::new(Vec::new()), warned: RefCell::new(Vec::new()),
         threshold: Cell::new(threshold), notify: Cell::new(notify), hidden: RefCell::new(hidden),
     }));
@@ -426,13 +488,19 @@ fn notify_data(host: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: host, uID: 1, ..Default::default() }
 }
 
+/// Safety net: a refresh reports within `REFRESH_BUDGET`, so one still marked in flight after
+/// this long belongs to a worker that is stuck somewhere unexpected. Allow a new refresh anyway
+/// instead of skipping every poll forever (the overlay would stay frozen on its last values).
+const REFRESH_ABANDON: Duration = Duration::from_secs(60);
+
 fn refresh(a: &App) {
-    if a.refreshing.replace(true) {
+    if a.refreshing.get().is_some_and(|started| started.elapsed() < REFRESH_ABANDON) {
         return;
     }
+    a.refreshing.set(Some(Instant::now()));
     let host = a.host.0 as isize; // HWND isn't Send
     std::thread::spawn(move || unsafe {
-        let items = Box::into_raw(Box::new(read_all()));
+        let items = Box::into_raw(Box::new(read_all(Instant::now() + REFRESH_BUDGET)));
         if PostMessageW(Some(HWND(host as _)), WM_RESULTS, WPARAM(0), LPARAM(items as isize)).is_err() {
             drop(Box::from_raw(items));
         }
@@ -632,7 +700,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_RESULTS => {
             *a.items.borrow_mut() = *Box::from_raw(lp.0 as *mut Vec<Battery>);
-            a.refreshing.set(false);
+            a.refreshing.set(None);
             relayout(a);
             warn_low(a);
         }
@@ -702,6 +770,16 @@ mod tests {
         dedup(&mut r);
         let got: Vec<_> = r.iter().map(|b| (b.name.as_str(), b.classic)).collect();
         assert_eq!(got, [("Buds", true), ("Pad", false), ("Pad", false)]);
+    }
+
+    #[test]
+    fn stale_reading_is_dropped_when_link_drops() {
+        let up = Some(BluetoothConnectionStatus::Connected);
+        let down = Some(BluetoothConnectionStatus::Disconnected);
+        assert_eq!(if_still_connected(up, Some(80), up), Some(80));
+        assert_eq!(if_still_connected(up, Some(80), down), None);
+        assert_eq!(if_still_connected(down, Some(80), down), None);
+        assert_eq!(if_still_connected(up, Some(80), None), None);
     }
 
     #[test]
