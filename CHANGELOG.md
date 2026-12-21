@@ -3,6 +3,19 @@
 All notable changes are documented here. Format based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org).
 
+## [1.2.1]
+
+### Fixed
+- The battery indicator got stuck on the last recorded percentage after a device was
+  disconnected ([#12]). Windows keeps the last battery value of a paired Bluetooth Classic
+  device that is switched off, and the "connected" device query could still return it. A level
+  is now only shown while the device itself confirms it is connected, both before and after the
+  reading is taken.
+- A Bluetooth query or read that never answered (for example a GATT read racing a
+  disconnection) could leave the refresh marked as in progress forever, so the overlay never
+  updated again. Every wait now gives up after a timeout inside a 20 s refresh budget, and a
+  refresh that is still stuck after 60 s is abandoned so polling can recover.
+
 ## [1.2.0]
 
 ### Added
@@ -71,9 +84,11 @@ All notable changes are documented here. Format based on
 
 - First public release.
 
+[1.2.1]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.2.1
 [1.2.0]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.2.0
 [1.1.2]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.1.2
 [1.1.1]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.1.1
+[#12]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/issues/12
 [#7]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/issues/7
 [1.1.0]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.1.0
 [1.0.0]: https://github.com/PabloGonSan8/windows-wireless-battery-monitor/releases/tag/1.0.0

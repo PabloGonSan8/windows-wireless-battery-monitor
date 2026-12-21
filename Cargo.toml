@@ -1,6 +1,6 @@
 [package]
 name = "wireless-battery-monitor"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 license = "MIT"
 description = "Battery level of your Bluetooth devices, always visible in the Windows taskbar"
@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 windows-registry = "0.100"
 windows-collections = "0.3"
+windows-future = "0.3"
 
 [dependencies.windows]
 version = "0.62"
